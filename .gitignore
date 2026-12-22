@@ -1,2 +1,12 @@
+# Build artifacts
 *.out
 *.exe
+Debug/
+Release/
+
+# Generated docs & diagrams
+output/
+
+# Local tooling / AI indexes
+.codegraph/
+.codex/
