@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Node 2 SmartLock - BLE Monitor (Thống nhất 1 Admin)</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; background: #f4f6f9; margin: 20px; color: #222; }
+  .container { max-width: 1000px; margin: 0 auto; }
+  .card { background: #fff; border-radius: 10px; padding: 18px; margin-bottom: 16px; box-shadow: 0 2px 8px rgba(0,0,0,0.07); }
+  h2 { margin-top: 0; font-size: 18px; border-bottom: 1px solid #eee; padding-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+  .badge { font-size: 13px; background: #e8f0fe; color: #1967d2; padding: 4px 10px; border-radius: 999px; font-weight: 600; }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  button { padding: 8px 14px; border: none; border-radius: 6px; cursor: pointer; background: #1a73e8; color: #fff; font-size: 14px; }
+  button:hover { opacity: 0.9; }
+  button.sec { background: #5f6368; }
+  button.ok { background: #188038; }
+  button.warn { background: #e37400; }
+  button.danger { background: #d93025; }
+  button.sm { padding: 5px 10px; font-size: 12px; }
+  #conn { margin-left: auto; font-weight: bold; color: #d93025; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 10px; }
+  .stat { background: #f1f3f4; padding: 14px; border-radius: 8px; text-align: center; }
+  .stat span { font-size: 13px; color: #555; }
+  .stat b { display: block; font-size: 20px; margin-top: 6px; color: #1a73e8; }
+  .stat b.lockout { color: #d93025; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  th, td { border: 1px solid #e0e0e0; padding: 9px; text-align: center; }
+  th { background: #f8f9fa; font-weight: 600; }
+  .form-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+  input { padding: 8px 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 14px; }
+  #log { background: #121212; color: #00e676; font-family: Consolas, monospace; height: 150px; overflow-y: auto; padding: 10px; border-radius: 6px; font-size: 13px; line-height: 1.4; }
+</style>
+</head>
+<body>
+<div class="container">
+
+  <div class="card">
+    <h2>
+      <span>Kết nối BLE - Node 2 (ESP32-S3 SuperMini)</span>
+      <span class="badge">Admin PIN duy nhất: <span id="st_admin">999999</span></span>
+    </h2>
+    <div class="toolbar">
+      <button onclick="connectBLE()">Kết nối BLE</button>
+      <button class="danger" onclick="disconnectBLE()">Ngắt kết nối</button>
+      <button class="sec" onclick="sendCmd('GET_STATUS')">Làm mới tình trạng</button>
+      <button class="sec" onclick="sendCmd('GET_USERS')">Tải danh sách User</button>
+      <button class="ok" onclick="sendCmd('UNLOCK')">Mở chốt từ xa</button>
+      <button class="sec" onclick="sendCmd('MODE_1')">Chế độ 1FA</button>
+      <button class="sec" onclick="sendCmd('MODE_2')">Chế độ 2FA</button>
+      <button class="warn" onclick="resetNVS()">Reset NVS mặc định</button>
+      <span id="conn">Chưa kết nối</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Tình trạng hệ thống</h2>
+    <div class="grid">
+      <div class="stat"><span>Trạng thái</span><b id="st_status">--</b></div>
+      <div class="stat"><span>User ID gần nhất</span><b id="st_uid">--</b></div>
+      <div class="stat"><span>Chế độ xác thực</span><b id="st_mode">--</b></div>
+      <div class="stat"><span>Số lần sai</span><b id="st_fail">--</b></div>
+      <div class="stat"><span>Lockout còn lại</span><b id="st_lock">0s</b></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Danh sách người dùng (NVS)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>User ID</th>
+          <th>RFID UID (4 byte)</th>
+          <th>Finger ID</th>
+          <th>Mã PIN (6 số)</th>
+          <th>Thao tác</th>
+        </tr>
+      </thead>
+      <tbody id="userTable">
+        <tr><td colspan="5">Chưa tải dữ liệu</td></tr>
+      </tbody>
+    </table>
+
+    <div class="form-row">
+      <input id="in_id" type="number" min="1" max="50" placeholder="User ID (1-50)" style="width:130px;">
+      <input id="in_uid" type="text" maxlength="11" placeholder="UID 8 HEX (vd: D09EEB5F)" style="width:200px;">
+      <input id="in_fid" type="number" min="0" max="1000" placeholder="Finger ID" style="width:120px;">
+      <input id="in_pin" type="text" maxlength="6" placeholder="PIN 6 số (vd: 123456)" style="width:180px;">
+      <button class="ok" onclick="addUser()">Thêm / Cập nhật User</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Log BLE</h2>
+    <div id="log"></div>
+  </div>
+
+</div>
+
+<script>
+const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const RX_UUID      = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const TX_UUID      = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+
+let bleDevice = null;
+let rxChar = null;
+let lockoutRemain = 0;
+let lockoutTimer = null;
+
+const statusMap = {
+  '0': 'DENIED',
+  '1': 'UNLOCKED',
+  '2': 'NEED 2FA',
+  '238': 'LOCKOUT'
+};
+
+function addLog(text) {
+  const el = document.getElementById('log');
+  el.innerHTML += `[${new Date().toLocaleTimeString()}] ${text}<br>`;
+  el.scrollTop = el.scrollHeight;
+}
+
+function setConnState(connected, name) {
+  const el = document.getElementById('conn');
+  if (connected) {
+    el.textContent = 'Đã kết nối: ' + name;
+    el.style.color = '#188038';
+  } else {
+    el.textContent = 'Chưa kết nối';
+    el.style.color = '#d93025';
+  }
+}
+
+function startLockoutCountdown(seconds) {
+  if (lockoutTimer) {
+    clearInterval(lockoutTimer);
+    lockoutTimer = null;
+  }
+  lockoutRemain = parseInt(seconds, 10) || 0;
+  const lockEl = document.getElementById('st_lock');
+  const statusEl = document.getElementById('st_status');
+
+  lockEl.textContent = lockoutRemain + 's';
+  if (lockoutRemain > 0) {
+    lockEl.classList.add('lockout');
+    statusEl.classList.add('lockout');
+    lockoutTimer = setInterval(() => {
+      lockoutRemain--;
+      if (lockoutRemain <= 0) {
+        clearInterval(lockoutTimer);
+        lockoutTimer = null;
+        lockoutRemain = 0;
+        lockEl.textContent = '0s';
+        lockEl.classList.remove('lockout');
+        statusEl.classList.remove('lockout');
+        if (statusEl.textContent === 'LOCKOUT') {
+          statusEl.textContent = 'READY';
+        }
+        addLog('Hết thời gian Lockout 30s -> Sẵn sàng xác thực lại.');
+      } else {
+        lockEl.textContent = lockoutRemain + 's';
+      }
+    }, 1000);
+  } else {
+    lockEl.classList.remove('lockout');
+    statusEl.classList.remove('lockout');
+  }
+}
+
+async function connectBLE() {
+  if (!navigator.bluetooth) {
+    addLog('Trình duyệt không hỗ trợ Web Bluetooth. Hãy dùng Chrome hoặc Edge.');
+    return;
+  }
+  try {
+    bleDevice = await navigator.bluetooth.requestDevice({
+      filters: [{ name: 'Node2_SmartLock' }],
+      optionalServices: [SERVICE_UUID]
+    });
+    bleDevice.addEventListener('gattserverdisconnected', () => {
+      rxChar = null;
+      setConnState(false);
+      startLockoutCountdown(0);
+      addLog('Thiết bị đã ngắt kết nối BLE.');
+    });
+
+    const server = await bleDevice.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    rxChar = await service.getCharacteristic(RX_UUID);
+    const txChar = await service.getCharacteristic(TX_UUID);
+
+    await txChar.startNotifications();
+    txChar.addEventListener('characteristicvaluechanged', onData);
+
+    setConnState(true, bleDevice.name);
+    addLog('Kết nối BLE thành công.');
+
+    await sendCmd('GET_STATUS');
+    setTimeout(() => sendCmd('GET_USERS'), 250);
+  } catch (e) {
+    addLog('Lỗi BLE: ' + e);
+  }
+}
+
+function disconnectBLE() {
+  if (bleDevice && bleDevice.gatt.connected) {
+    bleDevice.gatt.disconnect();
+  }
+}
+
+async function sendCmd(cmd) {
+  if (!rxChar) {
+    addLog('Chưa kết nối BLE!');
+    return;
+  }
+  try {
+    await rxChar.writeValue(new TextEncoder().encode(cmd));
+    addLog('TX -> ' + cmd);
+  } catch (e) {
+    addLog('Lỗi gửi lệnh: ' + e);
+  }
+}
+
+function addUser() {
+  const id  = document.getElementById('in_id').value.trim();
+  const uid = document.getElementById('in_uid').value.replace(/\s+/g, '').toUpperCase();
+  const fid = document.getElementById('in_fid').value.trim();
+  const pin = document.getElementById('in_pin').value.trim();
+
+  if (!id || !/^[0-9A-F]{8}$/.test(uid) || !fid || !/^\d{6}$/.test(pin)) {
+    addLog('Lỗi nhập liệu: ID (1-50), UID đúng 8 ký tự HEX, PIN đúng 6 chữ số.');
+    return;
+  }
+  sendCmd(`ADD_USER:${id},${uid},${fid},${pin}`);
+}
+
+function delUser(id) {
+  if (confirm(`Xóa User #${id} khỏi NVS?`)) {
+    sendCmd(`DEL_USER:${id}`);
+  }
+}
+
+function resetNVS() {
+  if (confirm('Khôi phục NVS mặc định (Admin 999999 + 3 thẻ thật Node 1)?')) {
+    sendCmd('RESET_NVS');
+  }
+}
+
+function formatUID(uid) {
+  return uid.match(/.{1,2}/g)?.join(' ') || uid;
+}
+
+function onData(event) {
+  const line = new TextDecoder().decode(event.target.value).trim();
+  addLog('RX <- ' + line);
+
+  if (line.startsWith('S:')) {
+    const [st, uid, mode, fail, lock, adminPin] = line.substring(2).split(',');
+    document.getElementById('st_status').textContent = statusMap[st] || st;
+    document.getElementById('st_uid').textContent    = uid === '0' ? '--' : (uid === '99' ? 'ADMIN' : '#' + uid);
+    document.getElementById('st_mode').textContent   = mode === '1' ? '2FA' : '1FA';
+    document.getElementById('st_fail').textContent   = fail + '/5';
+    if (adminPin) document.getElementById('st_admin').textContent = adminPin;
+
+    startLockoutCountdown(lock);
+  } else if (line === 'U_CLEAR') {
+    document.getElementById('userTable').innerHTML = '';
+  } else if (line.startsWith('U:')) {
+    const [id, uid, fid, pin] = line.substring(2).split(',');
+    const row = `<tr>
+      <td>#${id}</td>
+      <td>${formatUID(uid)}</td>
+      <td>${fid}</td>
+      <td>${pin}</td>
+      <td><button class="danger sm" onclick="delUser(${id})">Xóa</button></td>
+    </tr>`;
+    document.getElementById('userTable').innerHTML += row;
+  } else if (line.startsWith('MSG:')) {
+    addLog('Hệ thống: ' + line.substring(4));
+  }
+}
+</script>
+</body>
+</html>
